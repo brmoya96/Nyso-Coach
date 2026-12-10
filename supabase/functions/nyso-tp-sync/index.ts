@@ -1,4 +1,4 @@
-// nyso-tp-sync v3 — copia los entrenamientos planificados de TrainingPeaks a Intervals.icu
+// nyso-tp-sync v4 — copia los entrenamientos planificados de TrainingPeaks a Intervals.icu
 //
 // TrainingPeaks no tiene API pública para atletas. Esta función usa la cookie de sesión
 // del navegador (Production_tpAuth), la cambia por un token y lee el calendario.
@@ -20,6 +20,7 @@
 //      app que creó el evento, así que se vuelve a emparejar por nombre en cada corrida).
 //   5. Borra SOLO eventos futuros creados por esta función cuyo entreno ya no está en TP.
 //   6. Guarda el resultado en app_config (clave 'tp_sync') para ver si la cookie venció.
+//   7. Si la cookie venció, avisa por Telegram (máximo una vez al día, vía alertas_log).
 //
 // Parámetros opcionales (query string): ?dias=21&dry=1
 import { createClient } from 'jsr:@supabase/supabase-js@2';
@@ -253,6 +254,23 @@ function conservarHora(ev: J, existente: J | undefined) {
   }
 }
 
+async function avisarCookieVencida(p: J) {
+  if (!p.telegram_bot_token || !p.telegram_chat_id) return;
+  const hoy = fechaSantiago();
+  const { data: ya } = await sb.from('alertas_log').select('id').eq('fecha', hoy).eq('tipo', 'tp_cookie').limit(1);
+  if (ya && ya.length) return;
+  const texto = 'TrainingPeaks: la cookie venció y no puedo copiar los entrenos a Intervals.\n\n' +
+    '1. Entra a trainingpeaks.com en Chrome.\n' +
+    '2. F12 > Application > Cookies > trainingpeaks.com > copia el Value de Production_tpAuth.\n' +
+    '3. Pégalo en el secreto TP_AUTH_COOKIE: https://supabase.com/dashboard/project/ooziprpnyoorifmemser/functions/secrets';
+  await fetch(`https://api.telegram.org/bot${p.telegram_bot_token}/sendMessage`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chat_id: p.telegram_chat_id, text: texto, disable_web_page_preview: true }),
+  });
+  const hora = new Intl.DateTimeFormat('es-CL', { timeZone: 'America/Santiago', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date());
+  await sb.from('alertas_log').insert({ fecha: hoy, hora, tipo: 'tp_cookie', mensaje: 'Cookie de TrainingPeaks vencida' });
+}
+
 async function guardarEstado(valor: J) {
   await sb.from('app_config').upsert({ clave: 'tp_sync', valor, updated_at: new Date().toISOString() }, { onConflict: 'clave' });
 }
@@ -263,12 +281,12 @@ Deno.serve(async (req) => {
   const dry = url.searchParams.get('dry') === '1';
   const hoy = fechaSantiago();
   const hasta = fechaSantiago(dias);
+  let p: J = {};
   try {
+    const { data: perfil } = await sb.from('perfil_atleta').select('clave,valor');
+    p = Object.fromEntries((perfil || []).map((r: { clave: string; valor: string }) => [r.clave, r.valor]));
     const cookie = Deno.env.get('TP_AUTH_COOKIE');
     if (!cookie) throw new TPAuthError('Falta el secreto TP_AUTH_COOKIE en Supabase');
-
-    const { data: perfil } = await sb.from('perfil_atleta').select('clave,valor');
-    const p = Object.fromEntries((perfil || []).map((r: { clave: string; valor: string }) => [r.clave, r.valor]));
     if (!p.intervals_api_key) throw new Error('Falta intervals_api_key en perfil_atleta');
     const auth = btoa(`API_KEY:${p.intervals_api_key}`);
 
@@ -321,6 +339,7 @@ Deno.serve(async (req) => {
     const cookieVencida = e instanceof TPAuthError;
     const err = { ok: false, cookie_vencida: cookieVencida, error: String((e as Error).message || e), fecha: new Date().toISOString() };
     if (!dry) await guardarEstado(err).catch(() => {});
+    if (!dry && cookieVencida) await avisarCookieVencida(p).catch(() => {});
     return new Response(JSON.stringify(err), { status: cookieVencida ? 401 : 500, headers: { 'Content-Type': 'application/json' } });
   }
 });
