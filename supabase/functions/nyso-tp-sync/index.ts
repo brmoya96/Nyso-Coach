@@ -1,4 +1,4 @@
-// nyso-tp-sync v2 — copia los entrenamientos planificados de TrainingPeaks a Intervals.icu
+// nyso-tp-sync v3 — copia los entrenamientos planificados de TrainingPeaks a Intervals.icu
 //
 // TrainingPeaks no tiene API pública para atletas. Esta función usa la cookie de sesión
 // del navegador (Production_tpAuth), la cambia por un token y lee el calendario.
@@ -15,8 +15,9 @@
 //      como texto en formato de Intervals (líneas "- 10m 174-206w"), que Intervals
 //      convierte en un entreno estructurado (sirve para Garmin/Zwift).
 //   3. Upsert por external_id "tp:<workoutId>" (mover un entreno en TP lo mueve aquí).
-//   4. Si ya existe un entreno creado a mano el mismo día con el mismo nombre, lo adopta
-//      (lo actualiza) en vez de duplicarlo.
+//   4. Si ya existe un entreno creado por otra vía el mismo día con el mismo nombre, lo
+//      actualiza en vez de duplicarlo (sin external_id: Intervals solo deja cambiarlo a la
+//      app que creó el evento, así que se vuelve a emparejar por nombre en cada corrida).
 //   5. Borra SOLO eventos futuros creados por esta función cuyo entreno ya no está en TP.
 //   6. Guarda el resultado en app_config (clave 'tp_sync') para ver si la cookie venció.
 //
@@ -286,6 +287,7 @@ Deno.serve(async (req) => {
     const manuales = existentes.filter(e => !String(e.external_id || '').startsWith(EXT));
 
     const crear: J[] = [];
+    const errores: string[] = [];
     const adoptar: { id: number; ev: J }[] = [];
     for (const ev of eventos) {
       if (nuestros.has(ev.external_id)) { conservarHora(ev, nuestros.get(ev.external_id)); crear.push(ev); continue; } // upsert lo actualiza
@@ -299,17 +301,21 @@ Deno.serve(async (req) => {
 
     if (!dry) {
       if (crear.length) await icu('/events/bulk?upsert=true', auth, { method: 'POST', body: JSON.stringify(crear) });
-      for (const a of adoptar) await icu(`/events/${a.id}`, auth, { method: 'PUT', body: JSON.stringify(a.ev) });
+      for (const a of adoptar) {
+        const { external_id: _x, ...sinExt } = a.ev;
+        try { await icu(`/events/${a.id}`, auth, { method: 'PUT', body: JSON.stringify(sinExt) }); }
+        catch (e) { errores.push(String((e as Error).message || e)); }
+      }
       for (const b of borrar) await icu(`/events/${b.id}`, auth, { method: 'DELETE' });
     }
 
     const res = {
-      ok: true, dry, fecha: new Date().toISOString(), ventana: [hoy, hasta],
+      ok: errores.length === 0, dry, fecha: new Date().toISOString(), ventana: [hoy, hasta],
       tp_entrenos: planificados.length, upsert: crear.length, adoptados: adoptar.length, borrados: borrar.length,
-      umbrales_tp: { ftp: u.ftp ?? null, lthr: u.lthr ?? null },
+      errores, umbrales_tp: { ftp: u.ftp ?? null, lthr: u.lthr ?? null },
       ...(dry ? { preview: eventos.map(e => ({ dia: e.start_date_local, name: e.name, type: e.type, description: e.description })) } : {}),
     };
-    if (!dry) await guardarEstado({ ok: true, fecha: res.fecha, tp_entrenos: res.tp_entrenos, upsert: res.upsert, adoptados: res.adoptados, borrados: res.borrados });
+    if (!dry) await guardarEstado({ ok: res.ok, fecha: res.fecha, tp_entrenos: res.tp_entrenos, upsert: res.upsert, adoptados: res.adoptados, borrados: res.borrados, errores });
     return new Response(JSON.stringify(res), { headers: { 'Content-Type': 'application/json' } });
   } catch (e) {
     const cookieVencida = e instanceof TPAuthError;
