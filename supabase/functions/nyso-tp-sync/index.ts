@@ -1,4 +1,4 @@
-// nyso-tp-sync v1 — copia los entrenamientos planificados de TrainingPeaks a Intervals.icu
+// nyso-tp-sync v2 — copia los entrenamientos planificados de TrainingPeaks a Intervals.icu
 //
 // TrainingPeaks no tiene API pública para atletas. Esta función usa la cookie de sesión
 // del navegador (Production_tpAuth), la cambia por un token y lee el calendario.
@@ -159,7 +159,12 @@ function objetivo(t: J | undefined, metric: string, tipo: string, u: Umbrales): 
       // % alto = más rápido = menos segundos
       const lento = lo != null ? d / (v * lo / 100) : null;
       const rapido = hi != null ? d / (v * hi / 100) : null;
-      if (lento != null && rapido != null && lento !== rapido) return `${pace(lento, swim)}-${pace(rapido, swim)} Pace`;
+      // Recuperaciones con % muy bajo darían ritmos absurdos (p.ej. 34:00/km): sin objetivo.
+      const max = swim ? 300 : 1200;
+      if ((lento ?? rapido)! > max) return '';
+      const sufijo = swim ? '/100m' : '/km';
+      const mmss = (x: number) => pace(x, swim).replace(sufijo, '');
+      if (lento != null && rapido != null && lento !== rapido) return `${mmss(lento)}-${mmss(rapido)}${sufijo} Pace`;
       return `${pace((lento ?? rapido)!, swim)} Pace`;
     }
     return rango(lo, hi, n => `${Math.round(n)}`) + '% Pace';
@@ -173,8 +178,9 @@ function paso(st: J, metric: string, tipo: string, u: Umbrales): string | null {
   const d = dur(st.length);
   if (!d) return null;
   let nombre = (st.name || '').trim();
-  if (!nombre || ['active', 'rest', 'warm up', 'cool down', 'recover'].includes(nombre.toLowerCase())) {
-    nombre = CLASE[String(st.intensityClass || '').toLowerCase()] ?? '';
+  const generico: Record<string, string> = { active: '', hard: '', rest: 'Recuperación', recover: 'Recuperación', recovery: 'Recuperación', easy: 'Suave', 'warm up': 'Calentamiento', 'cool down': 'Vuelta a la calma' };
+  if (!nombre || nombre.toLowerCase() in generico) {
+    nombre = CLASE[String(st.intensityClass || '').toLowerCase()] ?? generico[nombre.toLowerCase()] ?? '';
   }
   // Intervals toma como texto lo que va antes de la duración; evitamos números sueltos en el nombre.
   nombre = nombre.replace(/[-\n]/g, ' ').trim();
@@ -237,7 +243,14 @@ async function icu(path: string, auth: string, init: RequestInit = {}) {
   return txt ? JSON.parse(txt) : null;
 }
 
-const norm = (s: unknown) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+const norm = (s: unknown) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+// TP casi nunca trae hora: si el evento ya existe en Intervals, conservamos su hora.
+function conservarHora(ev: J, existente: J | undefined) {
+  if (existente && ev.start_date_local.endsWith('T00:00:00')) {
+    const h = String(existente.start_date_local || '').slice(11, 19);
+    if (h) ev.start_date_local = ev.start_date_local.slice(0, 11) + h;
+  }
+}
 
 async function guardarEstado(valor: J) {
   await sb.from('app_config').upsert({ clave: 'tp_sync', valor, updated_at: new Date().toISOString() }, { onConflict: 'clave' });
@@ -275,10 +288,10 @@ Deno.serve(async (req) => {
     const crear: J[] = [];
     const adoptar: { id: number; ev: J }[] = [];
     for (const ev of eventos) {
-      if (nuestros.has(ev.external_id)) { crear.push(ev); continue; } // upsert lo actualiza
+      if (nuestros.has(ev.external_id)) { conservarHora(ev, nuestros.get(ev.external_id)); crear.push(ev); continue; } // upsert lo actualiza
       const dia = ev.start_date_local.slice(0, 10);
       const gemelo = manuales.find(m => String(m.start_date_local).slice(0, 10) === dia && norm(m.name) === norm(ev.name) && m.category === ev.category);
-      if (gemelo) { adoptar.push({ id: gemelo.id, ev }); manuales.splice(manuales.indexOf(gemelo), 1); }
+      if (gemelo) { conservarHora(ev, gemelo); adoptar.push({ id: gemelo.id, ev }); manuales.splice(manuales.indexOf(gemelo), 1); }
       else crear.push(ev);
     }
     const vigentes = new Set(eventos.map(e => e.external_id));
