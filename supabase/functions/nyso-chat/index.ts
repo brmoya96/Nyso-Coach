@@ -1,4 +1,5 @@
 // nyso-chat v4 — coach conversacional de la app Nyso (reintentos ante saturación de Gemini)
+// v4: modelos de Gemini reordenados y timeout de 40 s por llamada.
 // v4: bloqueo tras 20 PIN incorrectos en 15 min (tabla auth_fallos, compartida con nyso-datos y nyso-registro).
 // POST { pin, accion: 'historial' | 'enviar' | 'borrar', mensaje? }
 // Lee los datos del atleta en Supabase (sincronizados desde Intervals) y responde con Gemini (plan gratis).
@@ -17,7 +18,8 @@ const CORS = {
 };
 const MAX_MSG_DIA = 60;
 // Modelos gratuitos de Gemini en orden de preferencia (si uno está saturado o en su límite, prueba el siguiente)
-const GEMINI_MODELOS = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview'];
+// gemini-3.8-flash quedó al final: en dic-2026 se colgaba >60 s incluso con prompts mínimos.
+const GEMINI_MODELOS = ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
 const CLAUDE_MODELO = 'claude-sonnet-4-6';
 
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: CORS });
@@ -109,8 +111,9 @@ async function llamarGemini(key: string, system: string, messages: Msg[]): Promi
           systemInstruction: { parts: [{ text: system }] },
           contents,
           generationConfig: { maxOutputTokens: 2048, temperature: 0.6 }
-        })
-      });
+        }),
+        signal: AbortSignal.timeout(40000),
+      }).catch((e) => ({ ok: false, status: 0, json: async () => ({ error: { message: `timeout/red: ${e}` } }) }) as unknown as Response);
       const d = await res.json().catch(() => ({}));
       const texto = (d?.candidates?.[0]?.content?.parts || []).map((p: {text?: string}) => p.text || '').join('').trim();
       if (res.ok && texto) return { texto };
