@@ -72,3 +72,28 @@ Este repositorio está diseñado para crecer:
 - [ ] Resumen semanal los domingos
 - [ ] Protocolo pre-carrera automático
 - [ ] Dashboard web
+
+## Backend en Supabase (sistema vigente)
+
+Desde jul-2026 los GitHub Actions están deshabilitados y todo corre en Supabase (edge functions + pg_cron).
+El código de las funciones está en `supabase/functions/` y es lo que está desplegado.
+
+| Función | Qué hace | Disparo |
+|---|---|---|
+| `nyso-whoop` | Recovery del día desde el wellness de Intervals | cron 4×/día |
+| `nyso-sync` | Actividades, CTL/ATL/TSB, próxima carrera, umbrales | cron 5×/día |
+| `nyso-diario` | Mensaje diario a Telegram | cron 9:00 y 11:00 (UTC-3) |
+| `nyso-alertas` | Post-entreno a Telegram | cron 21:00 (UTC-3) |
+| `nyso-resumen-semanal` | Resumen semanal a Telegram | cron domingo 20:15 (UTC-3) |
+| `nyso-tp-sync` | Plan de TrainingPeaks → Intervals | cron 3×/día |
+| `nyso-trigger` | Botón SYNC de la app | app |
+| `nyso-datos` | Lectura de datos para la app (con PIN) | app |
+| `nyso-chat` / `nyso-registro` | Coach y bitácora de nutrición (con PIN) | app |
+| `nyso-dashboard`, `nyso-debug` | Desactivadas (410) | — |
+
+Los textos de Telegram los escribe Gemini (`gemini_api_key` en `perfil_atleta`) y Claude queda de respaldo
+(`_shared/llm.ts`). Las tablas no tienen acceso con la anon key: la app lee vía `nyso-datos` con el PIN,
+y tras 20 PIN incorrectos en 15 minutos se bloquea el acceso (tabla `auth_fallos`).
+
+Para desplegar: `supabase functions deploy <nombre> --project-ref ooziprpnyoorifmemser`
+(las que tienen `verify_jwt` desactivado: todas salvo `nyso-debug` y `nyso-tp-sync`, usar `--no-verify-jwt`).

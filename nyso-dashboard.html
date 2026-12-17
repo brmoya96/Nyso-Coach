@@ -518,7 +518,41 @@ function updateModalChart(metricKey,range,btn){
 function closeModal(e){if(e.target.id==='modal')document.getElementById('modal').classList.remove('open')}
 
 // ── DATA ───────────────────────────────────────────────────────────────────
-async function qS(t,p=''){const r=await fetch(`${SU}/rest/v1/${t}?${p}`,{headers:H});return r.json()}
+// Lectura vía nyso-datos (protegida con PIN). Las tablas ya no se leen con la anon key.
+async function qS(t,p=''){
+  const r=await fetch(`${SU}/functions/v1/nyso-datos`,{method:'POST',headers:{...H,'Content-Type':'application/json'},body:JSON.stringify({pin:getPin(),t,q:p})});
+  const d=await r.json();
+  if(d&&d.ok===false){if(d.error==='pin'){setPin(null);pinGate('PIN incorrecto')}throw new Error(d.error||'Error')}
+  return d;
+}
+// Pantalla de PIN al abrir la app (mismo PIN del Coach, se guarda en el teléfono)
+function pinGate(err){
+  let g=document.getElementById('pingate');
+  if(!g){g=document.createElement('div');g.id='pingate';g.style.cssText='position:fixed;inset:0;z-index:999;background:var(--bg,#0a0a12);overflow:auto';document.body.appendChild(g)}
+  g.innerHTML=`<div class="pinbox"><div style="font-size:34px">🔒</div>
+  <div style="font-size:15px;font-weight:700;margin-top:8px">Nyso</div>
+  <div style="font-size:11px;color:var(--soft);margin-top:6px;line-height:1.6">Ingresa tu PIN para ver tus datos.<br>Se guarda en este teléfono.</div>
+  <input id="gatein" type="password" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="••••••">
+  ${err?`<div style="color:var(--rose);font-size:11px;margin-bottom:8px">${err}</div>`:''}
+  <div><button class="sbtn" id="gatebtn">ENTRAR</button></div></div>`;
+  const i=document.getElementById('gatein');
+  const go=()=>{const v=(i.value||'').trim();if(v){setPin(v);boot()}};
+  i.addEventListener('keydown',e=>{if(e.key==='Enter')go()});
+  document.getElementById('gatebtn').onclick=go;
+}
+async function boot(){
+  if(!getPin()){pinGate();return}
+  try{
+    const r=await fetch(`${SU}/functions/v1/nyso-datos`,{method:'POST',headers:{...H,'Content-Type':'application/json'},body:JSON.stringify({pin:getPin(),ping:true})});
+    const d=await r.json();
+    if(!d.ok){
+      if(d.error==='pin'){setPin(null);pinGate('PIN incorrecto');return}
+      if(d.error==='bloqueado'){pinGate('Demasiados intentos. Espera 15 minutos.');return}
+    }
+  }catch(e){}
+  const g=document.getElementById('pingate');if(g)g.remove();
+  S.loaded=false;loadAll(true);
+}
 
 // Abrir detalle de actividad
 async function openAct(id,nombre){
@@ -1452,7 +1486,7 @@ async function coachSend(txt){
   rCoachChat();
 }
 
-loadAll();
+boot();
 
 // Event delegation para botones de actividad — funciona en iOS con contenido dinámico
 document.addEventListener('click', function(e){
